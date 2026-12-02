@@ -1,0 +1,108 @@
+"""Command line entry point.
+
+  uv run python -m fbscrapper crawl <url> [<url> ...] [--file targets.txt]
+        [--tabs posts reels videos photos] [--max N] [--fresh] [--skip-profile] [--no-warmup]
+
+Crawls resume automatically from output/<folder>/state.json; --fresh starts over.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import shutil
+import sys
+import time
+from pathlib import Path
+
+from .browser import SessionExpired, open_session
+from .config import Settings
+from .detect import BlockedError
+from .feeds import TABS, crawl_tab, join_tabs
+from .models import utcnow
+from .profile import crawl_profile
+from .ratelimit import BudgetExhausted
+from .resolver import confirm_profile, resolve
+from .state import CrawlState
+from .storage import write_json_atomic
+
+log = logging.getLogger("fbscrapper")
+
+
+def crawl_one(sess, url: str, out_root: Path, a) -> dict:
+    t0 = time.monotonic()
+    ref = resolve(url, sess)
+    if not ref.confirmed:
+        confirm_profile(ref, sess)
+    out = out_root / ref.folder_name
+    if a.fresh and out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True, exist_ok=True)
+    state = CrawlState.load(out)
+    state.profile = ref.to_dict()
+    state.save()
+
+    if not a.skip_profile and not (out / "profile.json").exists():
+        prof = crawl_profile(ref, sess, out)
+        write_json_atomic(out / "profile.json", json.loads(prof.model_dump_json()))
+    for tab in a.tabs:
+        crawl_tab(sess, ref, tab, out, state, max_items=a.max)
+    joins = join_tabs(out)
+    summary = {
+        "profile": {k: state.profile.get(k) for k in ("profile_id", "vanity", "name", "profile_url")},
+        "input_url": url, "source_video_id": ref.source_video_id,
+        "tabs": {k: {"status": v.status, "items": v.items, "pages": v.pages, "replays": v.replays,
+                     "stalls": v.stalls, "recoveries": v.recoveries, "runs": v.runs, "reason": v.reason}
+                 for k, v in state.tabs.items()},
+        "joins": joins, "finished_at": utcnow(), "duration_s": round(time.monotonic() - t0),
+    }
+    write_json_atomic(out / "summary.json", summary)
+    log.info("DONE %s: %s", ref.folder_name,
+             {k: f"{v['status']}:{v['items']}" for k, v in summary["tabs"].items()})
+    return summary
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="fbscrapper")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("crawl", help="crawl one or more profiles (profile or video URLs)")
+    c.add_argument("urls", nargs="*")
+    c.add_argument("--file", help="text file with one URL per line")
+    c.add_argument("--tabs", nargs="+", default=list(TABS), choices=TABS)
+    c.add_argument("--max", type=int, default=None, help="max items per tab (testing)")
+    c.add_argument("--out", default="output")
+    c.add_argument("--fresh", action="store_true", help="discard previous output/state")
+    c.add_argument("--skip-profile", action="store_true")
+    c.add_argument("--no-warmup", action="store_true")
+    a = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+    urls = list(a.urls)
+    if a.file:
+        urls += [l.strip() for l in Path(a.file).read_text().splitlines() if l.strip() and not l.startswith("#")]
+    if not urls:
+        ap.error("no URLs given")
+    out_root = Path(a.out)
+    try:
+        with open_session(Settings()) as sess:
+            if not a.no_warmup:
+                sess.human.warm_up()
+            for i, url in enumerate(urls):
+                crawl_one(sess, url, out_root, a)
+                if i < len(urls) - 1:           # rest between profiles like a person would
+                    sess.human.sleep(sess.human.rng.uniform(60, 180))
+    except BlockedError as e:
+        log.error("STOPPED by block signal: %s. State saved; do not resume until resolved.", e)
+        return 2
+    except SessionExpired as e:
+        log.error("%s", e)
+        return 3
+    except BudgetExhausted as e:
+        log.warning("%s. State saved; resume later with the same command.", e)
+        return 4
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

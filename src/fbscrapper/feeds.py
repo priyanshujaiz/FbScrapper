@@ -1,18 +1,21 @@
 """Per-tab feed crawler: scroll like a person, capture the tab's GraphQL pages,
 parse, de-duplicate, append to <tab>.jsonl, stop on has_next_page == false.
 
-Phase 5 adds stall recovery + resume on top of crawl_tab's idle detection.
+Long feeds: the continuation cursor is checkpointed after every page (state.json);
+stalls escalate nudge -> wait -> reload (+ cursor replay) -> incomplete; a restarted
+crawl resumes from the saved cursor by replaying the page's own pagination request.
 """
 from __future__ import annotations
 
 import logging
-from dataclasses import asdict, dataclass, field
+import time
 from pathlib import Path
 from typing import Any
 
 from .extract import CONNECTIONS, parse_items
-from .gql import GraphQLCollector, parse_graphql_body
-from .models import utcnow
+from .gql import parse_graphql_body
+from .replay import Template, replay
+from .state import Action, CrawlState, StallDetector, StallPolicy, TabState
 from .resolver import ProfileRef, json_blobs
 from .storage import JsonlWriter, read_jsonl, rewrite_jsonl
 
@@ -22,28 +25,15 @@ KEYS = {"posts": "post_id", "reels": "video_id", "videos": "video_id", "photos":
 TABS = ("posts", "reels", "videos", "photos")
 
 
-@dataclass
-class TabResult:
-    tab: str
-    status: str = "running"        # complete | stalled | limit | error
-    items_total: int = 0
-    items_new: int = 0
-    pages: int = 0
-    scrolls: int = 0
-    reason: str | None = None
-    started_at: str = field(default_factory=utcnow)
-    finished_at: str | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-class _BodyFilter(GraphQLCollector):
-    """Keep any GraphQL body that contains this tab's connection key."""
+class TabCapture:
+    """Collect GraphQL bodies containing this tab's connection key, and remember the
+    request that produced them as the replay template (fresh tokens each session)."""
 
     def __init__(self, page, key: str):
-        self.key = f'"{key}"'
-        super().__init__(page, names=None)
+        self.page, self.key = page, f'"{key}"'
+        self.items: list[str] = []
+        self.template: Template | None = None
+        page.on("response", self._on_response)
 
     def _on_response(self, resp) -> None:
         if "/api/graphql" not in resp.url:
@@ -52,62 +42,146 @@ class _BodyFilter(GraphQLCollector):
             body = resp.text()
         except Exception:
             return
-        if self.key in body:
-            self.items.append(("", body))
+        if self.key not in body:
+            return
+        self.items.append(body)
+        if self.template is None:
+            req = resp.request
+            self.template = Template.from_request(req.post_data, req.headers)
+
+    def drain(self) -> list[str]:
+        out, self.items = self.items, []
+        return out
+
+    def close(self) -> None:
+        self.page.remove_listener("response", self._on_response)
 
 
-def crawl_tab(sess, ref: ProfileRef, tab: str, out_dir: Path, *,
-              max_items: int | None = None, idle_scrolls: int = 8, check_every: int = 5) -> TabResult:
-    res = TabResult(tab)
+def crawl_tab(sess, ref: ProfileRef, tab: str, out_dir: Path, state: CrawlState, *,
+              max_items: int | None = None, policy: StallPolicy | None = None,
+              check_every: int = 5, template_scrolls: int = 6) -> TabState:
+    """Crawl one tab to the end, resuming from the checkpoint if there is one.
+
+    scroll mode : scroll like a person, capture the page's own requests (default)
+    cursor mode : replay the page's pagination request with the saved cursor; used to
+                  resume after a crash/restart and after a stall reload
+    """
+    ts = state.tab(tab)
+    if ts.status == "complete":
+        log.info("%s: already complete (%d items), skipping", tab, ts.items)
+        return ts
+    ts.runs += 1
+    ts.status, ts.reason = "running", None
     writer = JsonlWriter(out_dir / f"{tab}.jsonl", KEYS[tab])
-    col = _BodyFilter(sess.page, CONNECTIONS[tab])
+    cap = TabCapture(sess.page, CONNECTIONS[tab])
+    det = StallDetector(policy, time.monotonic())
     ended = False
 
-    def process(objs: list[Any]) -> int:
+    def process(objs: list[Any], *, move_cursor: bool) -> int:
         nonlocal ended
         items, page = parse_items(tab, objs, ref.profile_id)
         new = sum(writer.write(i.model_dump(mode="json")) for i in items)
+        if move_cursor and page.end_cursor:
+            ts.end_cursor = page.end_cursor
         if page.has_next_page is False:
             ended = True
         return new
 
-    try:
+    def checkpoint() -> None:
+        ts.items = writer.count
+        state.save()
+
+    def open_tab() -> None:
         sess.human.goto(ref.tab_url(tab))
         sess.check()
-        res.items_new += process(json_blobs(sess.page.content()))   # first batch is server-rendered
-        idle = 0
-        while not ended:
-            sess.human.scroll()
-            res.scrolls += 1
-            if res.scrolls % check_every == 0:
-                sess.check()
-            bodies = col.drain()
-            new = sum(process(parse_graphql_body(b)) for _, b in bodies)
-            res.pages += len(bodies)
-            res.items_new += new
-            idle = 0 if (bodies or new) else idle + 1
-            if res.scrolls % 10 == 0:
-                log.info("%s: %d items (%d pages, %d scrolls)", tab, writer.count, res.pages, res.scrolls)
-            if max_items and writer.count >= max_items:
-                res.status, res.reason = "limit", f"max_items={max_items}"
+        process(json_blobs(sess.page.content()), move_cursor=ts.end_cursor is None)
+
+    def ensure_template() -> bool:
+        """Scroll until the page makes its own pagination request (gives fresh tokens)."""
+        for _ in range(template_scrolls):
+            if cap.template is not None or ended:
                 break
-            if idle >= idle_scrolls:
-                res.status, res.reason = "stalled", f"no new data for {idle} scrolls"
+            sess.human.scroll()
+            ts.scrolls += 1
+            for b in cap.drain():   # natural early pages: keep items, don't move the cursor
+                process(parse_graphql_body(b), move_cursor=False)
+        return cap.template is not None
+
+    try:
+        open_tab()
+        resuming = ts.end_cursor is not None and ts.runs > 1
+        mode = "cursor" if resuming and ensure_template() else "scroll"
+        if resuming:
+            log.info("%s: resuming at %d items via %s mode", tab, writer.count, mode)
+        checkpoint()
+        while not ended:
+            if mode == "scroll":
+                sess.human.scroll()
+                ts.scrolls += 1
+                bodies = cap.drain()
+                new = sum(process(parse_graphql_body(b), move_cursor=True) for b in bodies)
+                ts.pages += len(bodies)
+                progressed = bool(bodies) or new > 0
+            else:
+                sess.human.pause()
+                if sess.human.rng.random() < 0.3:
+                    sess.human.move_mouse()
+                status, body = replay(sess.page, cap.template, ts.end_cursor)
+                cap.drain()                                  # our own fetch shows up there too
+                ok = status == 200 and CONNECTIONS[tab] in body
+                new = process(parse_graphql_body(body), move_cursor=True) if ok else 0
+                ts.replays += ok
+                ts.pages += ok
+                progressed = ok
+                if not ok:
+                    log.warning("%s: replay returned %s (%d bytes)", tab, status, len(body))
+            if progressed:
+                checkpoint()                                  # after every processed page
+            if (ts.scrolls + ts.replays) % check_every == 0:
+                sess.check()
+            if (ts.scrolls + ts.replays) % 10 == 0:
+                log.info("%s: %d items (%d pages, %s mode)", tab, writer.count, ts.pages, mode)
+            if max_items and writer.count >= max_items:
+                ts.status, ts.reason = "limit", f"max_items={max_items}"
+                break
+
+            action = det.observe(progressed, time.monotonic())
+            if action is not Action.NONE:
+                ts.recoveries[action.value] = ts.recoveries.get(action.value, 0) + 1
+                if det.in_episode and ts.stalls < det.episodes:
+                    ts.stalls = det.episodes
+                log.warning("%s: stalled at %d items -> %s", tab, writer.count, action.value)
+            if action is Action.NUDGE:
+                sess.page.mouse.wheel(0, -sess.human.rng.randint(600, 1200))
+                sess.human.pause()
+                sess.page.mouse.wheel(0, sess.human.rng.randint(900, 1600))
+            elif action is Action.WAIT:
+                sess.human.sleep(det.wait_seconds())
+            elif action is Action.RELOAD:
+                cap.template = None
+                open_tab()
+                if ts.end_cursor and ensure_template():
+                    mode = "cursor"
+            elif action is Action.GIVE_UP:
+                ts.status, ts.reason = "incomplete", f"stalled at {writer.count} items after all recovery tiers"
                 break
             if sess.limiter.break_due():
+                checkpoint()
                 sess.limiter.take_break()
         else:
-            res.status = "complete"
-        # pick up anything that arrived with the last scroll
-        for _, b in col.drain():
-            res.items_new += process(parse_graphql_body(b))
+            ts.status = "complete"
+        for b in cap.drain():
+            process(parse_graphql_body(b), move_cursor=False)
+    except Exception as e:
+        ts.status = "incomplete"
+        ts.reason = f"{type(e).__name__}: {e}"[:300]
+        raise
     finally:
-        col.close()
+        cap.close()
         writer.close()
-        res.items_total = writer.count
-        res.finished_at = utcnow()
-    log.info("%s: %s with %d items (%s)", tab, res.status, res.items_total, res.reason or "end of feed")
-    return res
+        checkpoint()
+    log.info("%s: %s with %d items (%s)", tab, ts.status, ts.items, ts.reason or "end of feed")
+    return ts
 
 
 def join_tabs(out_dir: Path) -> dict[str, int]:
