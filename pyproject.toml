@@ -9,6 +9,7 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "playwright>=1.65.3",
+    "pydantic-settings>=2.16.3",
 ]
 
 [build-system]
