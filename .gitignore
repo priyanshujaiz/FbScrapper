@@ -1,0 +1,12 @@
+# Planning docs (kept local)
+Ps.md
+PHASES.md
+TECH_STACK.md
+
+# Python env
+.venv/
+__pycache__/
+*.pyc
+
+# Raw recon dumps (contain live FB data)
+recon/
