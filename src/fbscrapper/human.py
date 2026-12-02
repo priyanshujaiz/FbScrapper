@@ -64,9 +64,13 @@ class Human:
         self.w, self.h = vp["width"], vp["height"]
         self.mouse = (self.w / 2, self.h / 2)
 
+    def sleep(self, secs: float) -> None:
+        """Wait while still letting Playwright deliver events (unlike time.sleep)."""
+        self.page.wait_for_timeout(secs * 1000)
+
     def pause(self) -> float:
         secs = sample_pause(self.rng, self.s)
-        time.sleep(secs)
+        self.sleep(secs)
         return secs
 
     def move_mouse(self, to: tuple[float, float] | None = None) -> None:
@@ -86,7 +90,7 @@ class Human:
             self.page.mouse.wheel(0, dy)
             time.sleep(self.rng.uniform(0.03, 0.12))
         if self.rng.random() < 0.08:  # glance back up
-            time.sleep(self.rng.uniform(0.4, 1.0))
+            self.sleep(self.rng.uniform(0.4, 1.0))
             self.page.mouse.wheel(0, -self.rng.randint(120, 350))
         self.pause()
 
@@ -95,7 +99,7 @@ class Human:
         self.limiter.before_navigation()
         log.info("goto %s", url)
         self.page.goto(url, wait_until="domcontentloaded")
-        time.sleep(self.rng.uniform(2.5, 5.0))  # let the page settle like a person would
+        self.sleep(self.rng.uniform(2.5, 5.0))  # let the page settle like a person would
 
     def warm_up(self) -> None:
         """Browse the home feed briefly before heading to a target profile."""
