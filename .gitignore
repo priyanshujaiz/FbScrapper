@@ -10,3 +10,6 @@ __pycache__/
 
 # Raw recon dumps (contain live FB data)
 recon/
+
+# Browser sessions (cookies - never commit)
+sessions/
