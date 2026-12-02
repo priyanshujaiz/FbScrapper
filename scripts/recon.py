@@ -24,40 +24,62 @@ from urllib.parse import parse_qs
 
 from playwright.sync_api import BrowserContext, Response, sync_playwright
 
+from fbscrapper.browser import open_session
+from fbscrapper.config import Settings
+
 ROOT = Path(__file__).resolve().parent.parent
-SESSIONS = ROOT / "sessions"
 RECON = ROOT / "recon"
 
 LAUNCH_ARGS = ["--disable-blink-features=AutomationControlled"]
 VIEWPORT = {"width": 1366, "height": 768}
 
 
-def open_context(p, session: str | None) -> BrowserContext:
-    if session is None:
-        browser = p.chromium.launch(headless=False, args=LAUNCH_ARGS)
-        return browser.new_context(viewport=VIEWPORT, locale="en-US")
-    user_dir = SESSIONS / session
-    user_dir.mkdir(parents=True, exist_ok=True)
-    return p.chromium.launch_persistent_context(
-        str(user_dir), headless=False, args=LAUNCH_ARGS, viewport=VIEWPORT, locale="en-US"
-    )
+def open_context(p, session: None) -> BrowserContext:
+    """Throwaway logged-out context (no stored identity)."""
+    browser = p.chromium.launch(headless=False, args=LAUNCH_ARGS)
+    return browser.new_context(viewport=VIEWPORT, locale="en-US")
 
 
 def cmd_login(args) -> None:
-    with sync_playwright() as p:
-        ctx = open_context(p, args.session)
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        page.goto("https://www.facebook.com/")
+    # Same identity/fingerprint as the crawler; login check disabled for this one.
+    with open_session(Settings(session=args.session), require_login=False) as sess:
+        sess.page.goto("https://www.facebook.com/")
         input("Log in in the browser window (handle 2FA), then press Enter here... ")
-        logged_in = any(c["name"] == "c_user" for c in ctx.cookies())
+        logged_in = any(c["name"] == "c_user" for c in sess.ctx.cookies())
         print("Logged in:", logged_in)
-        ctx.close()
 
 
 def friendly_name(resp: Response) -> tuple[str, str]:
     body = resp.request.post_data or ""
     q = parse_qs(body)
     return (q.get("fb_api_req_friendly_name", ["unknown"])[0], q.get("doc_id", [""])[0])
+
+
+def _capture(page, args, out, on_response, check, scroll=None) -> None:
+    if on_response:
+        page.on("response", on_response)
+        page.goto(args.url, wait_until="domcontentloaded")
+        time.sleep(random.uniform(4, 7))
+    (out / "initial.html").write_text(page.content(), encoding="utf-8")
+    page.screenshot(path=str(out / "initial.png"))
+    last_height, stale = 0, 0
+    for i in range(args.scrolls):
+        if scroll:
+            scroll()
+        else:
+            page.mouse.wheel(0, random.randint(500, 1100))
+            time.sleep(random.uniform(2.0, 4.5))
+        if i % 5 == 4:
+            check()
+        h = page.evaluate("document.body.scrollHeight")
+        stale = stale + 1 if h == last_height else 0
+        last_height = h
+        print(f"scroll {i + 1}/{args.scrolls} height={h}")
+        if stale >= 5:
+            print("height stable for 5 scrolls; stopping")
+            break
+    (out / "final.html").write_text(page.content(), encoding="utf-8")
+    page.screenshot(path=str(out / "final.png"))
 
 
 def cmd_capture(args) -> None:
@@ -85,30 +107,18 @@ def cmd_capture(args) -> None:
         index.append({"seq": seq, "friendly_name": name, "doc_id": doc_id,
                       "status": resp.status, "bytes": len(text), "file": fname})
 
-    with sync_playwright() as p:
-        ctx = open_context(p, None if args.logged_out else args.session)
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        page.on("response", on_response)
-        page.goto(args.url, wait_until="domcontentloaded")
-        time.sleep(random.uniform(4, 7))
-        (out / "initial.html").write_text(page.content(), encoding="utf-8")
-        page.screenshot(path=str(out / "initial.png"))
-
-        last_height, stale = 0, 0
-        for i in range(args.scrolls):
-            page.mouse.wheel(0, random.randint(500, 1100))
-            time.sleep(random.uniform(2.0, 4.5))
-            h = page.evaluate("document.body.scrollHeight")
-            stale = stale + 1 if h == last_height else 0
-            last_height = h
-            print(f"scroll {i + 1}/{args.scrolls} height={h} graphql={seq}")
-            if stale >= 5:
-                print("height stable for 5 scrolls; stopping")
-                break
-
-        (out / "final.html").write_text(page.content(), encoding="utf-8")
-        page.screenshot(path=str(out / "final.png"))
-        ctx.close()
+    if args.logged_out:
+        with sync_playwright() as p:
+            ctx = open_context(p, None)
+            page = ctx.new_page()
+            _capture(page, args, out, on_response, lambda: None)
+            ctx.close()
+    else:
+        with open_session(Settings(session=args.session)) as sess:
+            sess.page.on("response", on_response)
+            sess.human.goto(args.url)
+            sess.check()
+            _capture(sess.page, args, out, None, sess.check, sess.human.scroll)
 
     (out / "index.json").write_text(json.dumps(index, indent=2))
     print(f"\nSaved {seq} GraphQL responses to {out}")

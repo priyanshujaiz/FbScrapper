@@ -13,3 +13,6 @@ recon/
 
 # Browser sessions (cookies - never commit)
 sessions/
+
+# Crawled data
+output/
