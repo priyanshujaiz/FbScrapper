@@ -1,7 +1,9 @@
 """Command line entry point.
 
   uv run python -m fbscrapper crawl <url> [<url> ...] [--file targets.txt]
-        [--tabs posts reels videos photos] [--max N] [--fresh] [--skip-profile] [--no-warmup]
+        [--tabs posts reels videos photos] [--max N] [--fresh] [--skip-profile]
+        [--no-warmup] [--no-media]
+  uv run python -m fbscrapper media output/<folder> [...]     # (re)download media only
 
 Crawls resume automatically from output/<folder>/state.json; --fresh starts over.
 """
@@ -18,6 +20,7 @@ from pathlib import Path
 from .browser import SessionExpired, open_session
 from .config import Settings
 from .detect import BlockedError
+from .downloader import download_profile
 from .feeds import TABS, crawl_tab, join_tabs
 from .models import utcnow
 from .profile import crawl_profile
@@ -48,13 +51,14 @@ def crawl_one(sess, url: str, out_root: Path, a) -> dict:
     for tab in a.tabs:
         crawl_tab(sess, ref, tab, out, state, max_items=a.max)
     joins = join_tabs(out)
+    media = None if a.no_media else download_profile(out)   # right away: CDN URLs expire
     summary = {
         "profile": {k: state.profile.get(k) for k in ("profile_id", "vanity", "name", "profile_url")},
         "input_url": url, "source_video_id": ref.source_video_id,
         "tabs": {k: {"status": v.status, "items": v.items, "pages": v.pages, "replays": v.replays,
                      "stalls": v.stalls, "recoveries": v.recoveries, "runs": v.runs, "reason": v.reason}
                  for k, v in state.tabs.items()},
-        "joins": joins, "finished_at": utcnow(), "duration_s": round(time.monotonic() - t0),
+        "joins": joins, "media": media, "finished_at": utcnow(), "duration_s": round(time.monotonic() - t0),
     }
     write_json_atomic(out / "summary.json", summary)
     log.info("DONE %s: %s", ref.folder_name,
@@ -74,9 +78,18 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--fresh", action="store_true", help="discard previous output/state")
     c.add_argument("--skip-profile", action="store_true")
     c.add_argument("--no-warmup", action="store_true")
+    c.add_argument("--no-media", action="store_true", help="skip media downloads")
+    m = sub.add_parser("media", help="(re)download media for already-crawled profile folders")
+    m.add_argument("folders", nargs="+")
+    m.add_argument("--concurrency", type=int, default=4)
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
+
+    if a.cmd == "media":
+        for f in a.folders:
+            download_profile(Path(f), concurrency=a.concurrency)
+        return 0
 
     urls = list(a.urls)
     if a.file:

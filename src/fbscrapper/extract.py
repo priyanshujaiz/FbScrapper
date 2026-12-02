@@ -107,25 +107,44 @@ def extract_connection(objs: list[Any], key: str) -> Page:
     return page
 
 
-def dash_map(objs: list[Any]) -> dict[str, VideoStreams]:
-    """video_id -> best video + audio stream, from anywhere (incl. extensions)."""
+MAX_SHORT_SIDE = 1080      # decision #47: cap downloads at 1080p
+
+
+def choose_representation(reps: list[dict], max_short_side: int = MAX_SHORT_SIDE) -> dict | None:
+    """Best video rep whose short side is <= cap (largest area, then bitrate);
+    if every rep is above the cap, the smallest one."""
+    vids = [r for r in reps if str(r.get("mime_type", "")).startswith("video/") and r.get("base_url")]
+    if not vids:
+        return None
+    area = lambda r: (r.get("width") or 0) * (r.get("height") or 0)          # noqa: E731
+    short = lambda r: min(r.get("width") or 0, r.get("height") or 0)         # noqa: E731
+    ok = [r for r in vids if short(r) <= max_short_side]
+    if ok:
+        return max(ok, key=lambda r: (area(r), r.get("bandwidth") or 0))
+    return min(vids, key=lambda r: (area(r), r.get("bandwidth") or 0))
+
+
+def dash_map(objs: list[Any], max_short_side: int = MAX_SHORT_SIDE) -> dict[str, VideoStreams]:
+    """video_id -> chosen video + best audio stream, from anywhere (incl. extensions)."""
     out: dict[str, VideoStreams] = {}
     for o in objs:
         for d in _walk(o):
             vid, reps = d.get("video_id"), d.get("representations")
             if not vid or not isinstance(reps, list):
                 continue
-            vids = [r for r in reps if str(r.get("mime_type", "")).startswith("video/") and r.get("base_url")]
-            auds = [r for r in reps if str(r.get("mime_type", "")).startswith("audio/") and r.get("base_url")]
-            if not vids:
+            pick = choose_representation(reps, max_short_side)
+            if not pick:
                 continue
-            best = max(vids, key=lambda r: ((r.get("width") or 0) * (r.get("height") or 0), r.get("bandwidth") or 0))
+            vids = [r for r in reps if str(r.get("mime_type", "")).startswith("video/")]
+            best = max(vids, key=lambda r: (r.get("width") or 0) * (r.get("height") or 0))
+            auds = [r for r in reps if str(r.get("mime_type", "")).startswith("audio/") and r.get("base_url")]
             aud = max(auds, key=lambda r: r.get("bandwidth") or 0) if auds else None
+            cand = VideoStreams(video_url=pick["base_url"], video_width=pick.get("width"),
+                                video_height=pick.get("height"), video_bandwidth=pick.get("bandwidth"),
+                                video_codec=pick.get("codecs"), audio_url=aud["base_url"] if aud else None,
+                                best_width=best.get("width"), best_height=best.get("height"))
             cur = out.get(str(vid))
-            cand = VideoStreams(video_url=best["base_url"], video_width=best.get("width"),
-                                video_height=best.get("height"), video_bandwidth=best.get("bandwidth"),
-                                audio_url=aud["base_url"] if aud else None)
-            if not cur or (cand.video_width or 0) * (cand.video_height or 0) > (cur.video_width or 0) * (cur.video_height or 0):
+            if not cur or (cand.best_width or 0) * (cand.best_height or 0) > (cur.best_width or 0) * (cur.best_height or 0):
                 out[str(vid)] = cand
     return out
 

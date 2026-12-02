@@ -39,7 +39,8 @@ def test_post_fields_complete():
     v = first.media[0]
     assert v.type == "video" and v.duration_s == 177.167 and (v.width, v.height) == (3840, 2160)
     assert v.streams and v.streams.video_url and v.streams.audio_url
-    assert (v.streams.video_width, v.streams.video_height) == (2560, 1440)   # best rep picked
+    assert (v.streams.video_width, v.streams.video_height) == (1920, 1080)   # capped at 1080p
+    assert (v.streams.best_width, v.streams.best_height) == (2560, 1440)     # best still recorded
 
 
 def test_top_comments_exclude_viewer_placeholder():
@@ -49,10 +50,22 @@ def test_top_comments_exclude_viewer_placeholder():
     assert all(c.author_id != "100000000000000" for c in cs)
 
 
-def test_dash_map_best_stream():
+def test_dash_map_capped_stream():
     dm = dash_map(objs("timeline_page_mid.txt.gz"))
     s = dm["1642146833860165"]
-    assert s.video_width == 2560 and s.audio_url
+    assert s.video_height == 1080 and s.best_height == 1440 and s.audio_url and s.video_codec
+    assert dash_map(objs("timeline_page_mid.txt.gz"), max_short_side=720)["1642146833860165"].video_height == 720
+
+
+def test_choose_representation_portrait_and_fallback():
+    from fbscrapper.extract import choose_representation
+    reps = [{"mime_type": "video/mp4", "base_url": "a", "width": 720, "height": 1280, "bandwidth": 1},
+            {"mime_type": "video/mp4", "base_url": "b", "width": 1080, "height": 1920, "bandwidth": 2},
+            {"mime_type": "video/mp4", "base_url": "c", "width": 1440, "height": 2560, "bandwidth": 3},
+            {"mime_type": "audio/mp4", "base_url": "x"}]
+    assert choose_representation(reps)["base_url"] == "b"          # portrait 1080x1920 counts as 1080p
+    assert choose_representation(reps[2:], 1080)["base_url"] == "c"   # all above cap -> smallest
+    assert choose_representation([{"mime_type": "audio/mp4", "base_url": "x"}]) is None
 
 
 def test_reels_page():

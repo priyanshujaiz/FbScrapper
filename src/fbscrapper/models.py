@@ -58,12 +58,15 @@ class Profile(BaseModel):
 
 # ------------------------------------------------------------------ feed items
 class VideoStreams(BaseModel):
-    """Best DASH streams (Phase 6 downloads + merges them)."""
+    """Chosen DASH streams (short side <= cap, default 1080) + what the best one was."""
     video_url: str | None = None
     video_width: int | None = None
     video_height: int | None = None
     video_bandwidth: int | None = None
+    video_codec: str | None = None
     audio_url: str | None = None
+    best_width: int | None = None          # largest representation offered
+    best_height: int | None = None
 
 
 class Media(BaseModel):
@@ -76,6 +79,7 @@ class Media(BaseModel):
     thumbnail_url: str | None = None
     streams: VideoStreams | None = None
     local_path: str | None = None      # filled by the downloader
+    thumbnail_path: str | None = None
 
 
 class Reactions(BaseModel):
@@ -129,6 +133,7 @@ class Reel(BaseModel):
     share_count: int | None = None         # joined from the matching post
     streams: VideoStreams | None = None
     local_path: str | None = None
+    thumbnail_path: str | None = None
     scraped_at: str = Field(default_factory=utcnow)
 
 
@@ -145,6 +150,8 @@ class VideoItem(BaseModel):
     post_view_count: int | None = None     # post_play_count
     reaction_count: int | None = None
     story_id: str | None = None
+    local_path: str | None = None
+    thumbnail_path: str | None = None
     scraped_at: str = Field(default_factory=utcnow)
 
 
