@@ -20,3 +20,6 @@ output_chaos*/
 
 # Run logs
 logs/
+
+# Packaged deliverables
+archives/
