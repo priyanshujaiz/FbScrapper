@@ -49,6 +49,7 @@ class Task:
     page_url: str | None = None    # for the yt-dlp fallback
     duration_s: float | None = None
     width: int | None = None
+    created_time: int | None = None    # for the newest-N video cap
 
 
 @dataclass
@@ -78,15 +79,16 @@ def collect_tasks(out_dir: Path, *, thumbnails: bool = True) -> list[Task]:
         if t.kind == "image" and (t.width or 0) > (cur.width or 0):
             cur.url, cur.width = t.url, t.width
         if t.kind == "video":
+            cur.created_time = max(cur.created_time or 0, t.created_time or 0) or None
             cur.url = cur.url or t.url
             cur.audio_url = cur.audio_url or t.audio_url
             cur.page_url = cur.page_url or t.page_url
             cur.duration_s = cur.duration_s or t.duration_s
 
-    def video(vid, streams, page_url, duration):
+    def video(vid, streams, page_url, duration, ctime=None):
         s = streams or {}
         add(Task(vid, "video", f"media/videos/{vid}.mp4", s.get("video_url"), s.get("audio_url"),
-                 page_url, duration))
+                 page_url, duration, created_time=ctime))
 
     def thumb(mid, url):
         if thumbnails and url:
@@ -97,13 +99,14 @@ def collect_tasks(out_dir: Path, *, thumbnails: bool = True) -> list[Task]:
             if m["type"] == "photo" and m.get("url"):
                 add(Task(m["id"], "image", f"media/photos/{m['id']}.jpg", m["url"], width=m.get("width")))
             elif m["type"] == "video":
-                video(m["id"], m.get("streams"), m.get("url") or p.get("url"), m.get("duration_s"))
+                video(m["id"], m.get("streams"), m.get("url") or p.get("url"), m.get("duration_s"),
+                      p.get("created_time"))
                 thumb(m["id"], m.get("thumbnail_url"))
     for r in read_jsonl(out_dir / "reels.jsonl"):
-        video(r["video_id"], r.get("streams"), r.get("url"), r.get("duration_s"))
+        video(r["video_id"], r.get("streams"), r.get("url"), r.get("duration_s"), r.get("created_time"))
         thumb(r["video_id"], r.get("thumbnail_url"))
     for v in read_jsonl(out_dir / "videos.jsonl"):
-        video(v["video_id"], None, v.get("url"), v.get("duration_s"))
+        video(v["video_id"], None, v.get("url"), v.get("duration_s"), v.get("created_time"))
         thumb(v["video_id"], v.get("thumbnail_url"))
     for ph in read_jsonl(out_dir / "photos.jsonl"):
         if ph.get("image_url"):
@@ -314,8 +317,17 @@ def apply_local_paths(out_dir: Path) -> dict[str, int]:
     return stats
 
 
-def download_profile(out_dir: Path, *, concurrency: int = 4) -> dict[str, Any]:
-    tasks = collect_tasks(out_dir)
+def cap_videos(tasks: list[Task], max_videos: int | None) -> tuple[list[Task], int]:
+    """Keep only the newest `max_videos` video files (thumbnails/images untouched)."""
+    if max_videos is None:
+        return tasks, 0
+    vids = sorted((t for t in tasks if t.kind == "video"), key=lambda t: t.created_time or 0, reverse=True)
+    drop = {t.dest for t in vids[max_videos:]}
+    return [t for t in tasks if t.dest not in drop], len(drop)
+
+
+def download_profile(out_dir: Path, *, concurrency: int = 4, max_videos: int | None = None) -> dict[str, Any]:
+    tasks, capped = cap_videos(collect_tasks(out_dir), max_videos)
     # Own thread + loop: Playwright's sync API already runs a loop on the main thread.
     with ThreadPoolExecutor(max_workers=1) as ex:
         results = ex.submit(lambda: asyncio.run(download_all(out_dir, tasks, concurrency=concurrency))).result()
@@ -325,7 +337,8 @@ def download_profile(out_dir: Path, *, concurrency: int = 4) -> dict[str, Any]:
     written = apply_local_paths(out_dir)
     total_bytes = sum((out_dir / d).stat().st_size for d, r in load_manifest(out_dir).items()
                       if r.get("status") == "ok" and (out_dir / d).exists())
-    summary = {"tasks": len(tasks), "results": counts, "linked": written,
+    summary = {"tasks": len(tasks), "videos_not_downloaded_by_cap": capped, "max_videos": max_videos,
+               "results": counts, "linked": written,
                "bytes_on_disk": total_bytes, "finished_at": utcnow()}
     log.info("media %s: %s", out_dir.name, summary)
     return summary

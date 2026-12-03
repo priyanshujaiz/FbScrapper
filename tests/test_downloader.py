@@ -119,3 +119,12 @@ def test_rerun_skips_and_paths_written_back(tmp_path, monkeypatch):
     assert next(read_jsonl(tmp_path / "photos.jsonl"))["local_path"] == "media/photos/ph1.jpg"
     assert next(read_jsonl(tmp_path / "posts.jsonl"))["media"][0]["local_path"] == "media/photos/ph1.jpg"
     assert stats["photos"] == 1 and stats["posts_media"] == 1
+
+
+def test_cap_videos_keeps_newest():
+    tasks = [dl.Task(f"v{i}", "video", f"media/videos/v{i}.mp4", created_time=i) for i in range(5)]
+    tasks.append(dl.Task("t", "thumbnail", "media/thumbnails/t.jpg", "u"))
+    kept, dropped = dl.cap_videos(tasks, 2)
+    assert sorted(t.media_id for t in kept if t.kind == "video") == ["v3", "v4"] and dropped == 3
+    assert any(t.kind == "thumbnail" for t in kept)
+    assert dl.cap_videos(tasks, None) == (tasks, 0)

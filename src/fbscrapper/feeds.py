@@ -59,7 +59,8 @@ class TabCapture:
 
 
 def crawl_tab(sess, ref: ProfileRef, tab: str, out_dir: Path, state: CrawlState, *,
-              max_items: int | None = None, policy: StallPolicy | None = None,
+              max_items: int | None = None, max_minutes: float | None = None,
+              policy: StallPolicy | None = None,
               check_every: int = 5, template_scrolls: int = 6) -> TabState:
     """Crawl one tab to the end, resuming from the checkpoint if there is one.
 
@@ -76,6 +77,7 @@ def crawl_tab(sess, ref: ProfileRef, tab: str, out_dir: Path, state: CrawlState,
     writer = JsonlWriter(out_dir / f"{tab}.jsonl", KEYS[tab])
     cap = TabCapture(sess.page, CONNECTIONS[tab])
     det = StallDetector(policy, time.monotonic())
+    started = time.monotonic()
     ended = False
 
     def process(objs: list[Any], *, move_cursor: bool) -> int:
@@ -150,6 +152,9 @@ def crawl_tab(sess, ref: ProfileRef, tab: str, out_dir: Path, state: CrawlState,
                 log.info("%s: %d items (%d pages, %s mode)", tab, writer.count, ts.pages, mode)
             if max_items and writer.count >= max_items:
                 ts.status, ts.reason = "limit", f"max_items={max_items}"
+                break
+            if max_minutes and time.monotonic() - started >= max_minutes * 60:
+                ts.status, ts.reason = "limit", f"time box of {max_minutes:g} min reached (resumable)"
                 break
 
             if (writer.count == 0 and not html_has_conn and ts.pages == 0

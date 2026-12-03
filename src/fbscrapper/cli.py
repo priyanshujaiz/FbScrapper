@@ -50,13 +50,14 @@ def crawl_one(sess, url: str, out_root: Path, a) -> dict:
         write_json_atomic(out / "profile.json", json.loads(prof.model_dump_json()))
     for tab in a.tabs:
         try:
-            crawl_tab(sess, ref, tab, out, state, max_items=a.max)
+            crawl_tab(sess, ref, tab, out, state, max_items=a.max,
+                      max_minutes=a.tab_minutes.get(tab))
         except (BlockedError, SessionExpired, BudgetExhausted):
             raise                                   # account-level: stop everything
         except Exception as e:  # noqa: BLE001      # tab-level: recorded in state, move on
             log.error("%s/%s failed: %s (state saved; re-run resumes it)", ref.folder_name, tab, e)
     joins = join_tabs(out)
-    media = None if a.no_media else download_profile(out)   # right away: CDN URLs expire
+    media = None if a.no_media else download_profile(out, max_videos=a.max_videos)  # right away: CDN URLs expire
     summary = {
         "profile": {k: state.profile.get(k) for k in ("profile_id", "vanity", "name", "profile_url")},
         "input_url": url, "source_video_id": ref.source_video_id,
@@ -84,16 +85,26 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--skip-profile", action="store_true")
     c.add_argument("--no-warmup", action="store_true")
     c.add_argument("--no-media", action="store_true", help="skip media downloads")
+    c.add_argument("--tab-minutes", nargs="+", default=[], metavar="TAB=MIN",
+                   help="wall-clock time box per tab, e.g. posts=260 reels=100 (resumable)")
+    c.add_argument("--max-videos", type=int, default=None,
+                   help="download only the newest N videos per profile (metadata/thumbnails for all)")
     m = sub.add_parser("media", help="(re)download media for already-crawled profile folders")
     m.add_argument("folders", nargs="+")
     m.add_argument("--concurrency", type=int, default=4)
+    m.add_argument("--max-videos", type=int, default=None)
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
+    if a.cmd == "crawl":
+        try:
+            a.tab_minutes = {k: float(v) for k, v in (x.split("=", 1) for x in a.tab_minutes)}
+        except ValueError:
+            ap.error("--tab-minutes expects TAB=MINUTES pairs")
     if a.cmd == "media":
         for f in a.folders:
-            download_profile(Path(f), concurrency=a.concurrency)
+            download_profile(Path(f), concurrency=a.concurrency, max_videos=a.max_videos)
         return 0
 
     urls = list(a.urls)
