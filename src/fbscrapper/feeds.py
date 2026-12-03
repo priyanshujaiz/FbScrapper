@@ -23,6 +23,7 @@ log = logging.getLogger(__name__)
 
 KEYS = {"posts": "post_id", "reels": "video_id", "videos": "video_id", "photos": "photo_id"}
 TABS = ("posts", "reels", "videos", "photos")
+EMPTY_TAB_SCROLLS = 4      # no connection in HTML and nothing after this many scrolls -> "empty"
 
 
 class TabCapture:
@@ -91,10 +92,15 @@ def crawl_tab(sess, ref: ProfileRef, tab: str, out_dir: Path, state: CrawlState,
         ts.items = writer.count
         state.save()
 
+    html_has_conn = False
+
     def open_tab() -> None:
+        nonlocal html_has_conn
         sess.human.goto(ref.tab_url(tab))
         sess.check()
-        process(json_blobs(sess.page.content()), move_cursor=ts.end_cursor is None)
+        html = sess.page.content()
+        html_has_conn = f'"{CONNECTIONS[tab]}"' in html
+        process(json_blobs(html), move_cursor=ts.end_cursor is None)
 
     def ensure_template() -> bool:
         """Scroll until the page makes its own pagination request (gives fresh tokens)."""
@@ -123,6 +129,7 @@ def crawl_tab(sess, ref: ProfileRef, tab: str, out_dir: Path, state: CrawlState,
                 ts.pages += len(bodies)
                 progressed = bool(bodies) or new > 0
             else:
+                sess.limiter.before_scroll()                  # replays share the scroll budget
                 sess.human.pause()
                 if sess.human.rng.random() < 0.3:
                     sess.human.move_mouse()
@@ -143,6 +150,11 @@ def crawl_tab(sess, ref: ProfileRef, tab: str, out_dir: Path, state: CrawlState,
                 log.info("%s: %d items (%d pages, %s mode)", tab, writer.count, ts.pages, mode)
             if max_items and writer.count >= max_items:
                 ts.status, ts.reason = "limit", f"max_items={max_items}"
+                break
+
+            if (writer.count == 0 and not html_has_conn and ts.pages == 0
+                    and ts.scrolls >= EMPTY_TAB_SCROLLS):
+                ts.status, ts.reason = "empty", "tab has no items or is not available for this profile"
                 break
 
             action = det.observe(progressed, time.monotonic())
