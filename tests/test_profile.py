@@ -86,3 +86,11 @@ def test_photo_full_resolution():
 def test_profile_model_roundtrip():
     p = Profile(profile_id="1", url="https://www.facebook.com/x")
     assert Profile.model_validate_json(p.model_dump_json()) == p
+
+
+def test_header_friends_count():
+    blobs = [{"profile_social_context": {"content": [{"text": {"text": "1.2K friends"}},
+                                                     {"text": {"text": "340 followers"}}]}}]
+    h = parse_header(blobs, "1")
+    assert h["friends"].value == 1200 and h["friends"].exact is False
+    assert h["followers"].value == 340 and h["followers"].exact is True

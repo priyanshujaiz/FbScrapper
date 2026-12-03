@@ -47,6 +47,7 @@ class Profile(BaseModel):
     followers: Count | None = None
     following: Count | None = None
     likes: Count | None = None
+    friends: Count | None = None      # personal profiles that show "N friends"
     talking_about: Count | None = None
     profile_photo: Image | None = None
     cover_photo: Image | None = None

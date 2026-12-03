@@ -80,7 +80,7 @@ def parse_header(blobs: list[Any], profile_id: str) -> dict[str, Any]:
                 out["category"] = _txt(d.get("short_title"))
     for t in out.pop("social", []):
         low = t.lower()
-        for key in ("followers", "following", "likes"):
+        for key in ("followers", "following", "likes", "friends"):
             if low.endswith(key) or f" {key}" in low:
                 exact = not re.search(r"\d\s*[KkMmBb]\b", t)
                 out.setdefault(key, Count(value=parse_count(t), text=t, exact=exact, source="header"))
@@ -186,8 +186,9 @@ def download(url: str, dest: Path, user_agent: str) -> str:
 # ------------------------------------------------------------------ live orchestration
 def crawl_profile(ref: ProfileRef, sess, out_dir: Path, *, download_images: bool = True) -> Profile:
     warnings: list[str] = []
-    # 1) header (the crawl lands on the profile page anyway)
-    confirm_profile(ref, sess)
+    # 1) header (the crawl lands on the profile page anyway; don't load it twice)
+    on_profile = sess.page.url.rstrip("/") == ref.profile_url.rstrip("/")
+    confirm_profile(ref, sess, navigate=not (ref.confirmed and on_profile))
     header = parse_header(json_blobs(sess.page.content()), ref.profile_id)
     ua = sess.page.evaluate("navigator.userAgent")
 
@@ -262,6 +263,7 @@ def crawl_profile(ref: ProfileRef, sess, out_dir: Path, *, download_images: bool
         followers=meta.get("followers") or header.get("followers"),
         following=meta.get("following") or header.get("following"),
         likes=meta.get("likes") or header.get("likes"),
+        friends=header.get("friends"),
         talking_about=meta.get("talking_about"),
         profile_photo=images.get("profile_photo") or header.get("profile_photo"),
         cover_photo=images.get("cover_photo") or header.get("cover_photo"),
