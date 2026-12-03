@@ -49,7 +49,12 @@ def crawl_one(sess, url: str, out_root: Path, a) -> dict:
         prof = crawl_profile(ref, sess, out)
         write_json_atomic(out / "profile.json", json.loads(prof.model_dump_json()))
     for tab in a.tabs:
-        crawl_tab(sess, ref, tab, out, state, max_items=a.max)
+        try:
+            crawl_tab(sess, ref, tab, out, state, max_items=a.max)
+        except (BlockedError, SessionExpired, BudgetExhausted):
+            raise                                   # account-level: stop everything
+        except Exception as e:  # noqa: BLE001      # tab-level: recorded in state, move on
+            log.error("%s/%s failed: %s (state saved; re-run resumes it)", ref.folder_name, tab, e)
     joins = join_tabs(out)
     media = None if a.no_media else download_profile(out)   # right away: CDN URLs expire
     summary = {
@@ -101,10 +106,20 @@ def main(argv: list[str] | None = None) -> int:
         with open_session(Settings()) as sess:
             if not a.no_warmup:
                 sess.human.warm_up()
+            failed = []
             for i, url in enumerate(urls):
-                crawl_one(sess, url, out_root, a)
+                try:
+                    crawl_one(sess, url, out_root, a)
+                except (BlockedError, SessionExpired, BudgetExhausted):
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    failed.append(url)
+                    log.error("profile %s failed: %s: %s (re-run resumes it)", url, type(e).__name__, e)
                 if i < len(urls) - 1:           # rest between profiles like a person would
                     sess.human.sleep(sess.human.rng.uniform(60, 180))
+            if failed:
+                log.warning("%d profile(s) need a re-run: %s", len(failed), failed)
+                return 1
     except BlockedError as e:
         log.error("STOPPED by block signal: %s. State saved; do not resume until resolved.", e)
         return 2

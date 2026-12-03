@@ -6,7 +6,9 @@ import math
 import random
 import time
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from .config import Settings
 from .ratelimit import RateLimiter
@@ -94,11 +96,20 @@ class Human:
             self.page.mouse.wheel(0, -self.rng.randint(120, 350))
         self.pause()
 
-    def goto(self, url: str) -> None:
-        """Rate-limited navigation."""
-        self.limiter.before_navigation()
-        log.info("goto %s", url)
-        self.page.goto(url, wait_until="domcontentloaded")
+    def goto(self, url: str, *, retries: int = 2, timeout_ms: int = 45_000) -> None:
+        """Rate-limited navigation; transient timeouts/network errors are retried with backoff."""
+        for attempt in range(retries + 1):
+            self.limiter.before_navigation()
+            log.info("goto %s", url)
+            try:
+                self.page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+                break
+            except (PlaywrightTimeoutError, PlaywrightError) as e:
+                if attempt == retries:
+                    raise
+                wait = 20 * (attempt + 1) + self.rng.uniform(0, 10)
+                log.warning("navigation failed (%s); retrying in %.0fs", type(e).__name__, wait)
+                self.sleep(wait)
         self.sleep(self.rng.uniform(2.5, 5.0))  # let the page settle like a person would
 
     def warm_up(self) -> None:
