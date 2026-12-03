@@ -239,7 +239,7 @@ def load_manifest(out_dir: Path) -> dict[str, dict]:
 
 
 async def download_all(out_dir: Path, tasks: list[Task], *, concurrency: int = 4,
-                       video_concurrency: int = 2) -> list[Result]:
+                       video_concurrency: int = 3) -> list[Result]:
     manifest_path = out_dir / "media" / "manifest.jsonl"
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     done = load_manifest(out_dir)
@@ -255,11 +255,11 @@ async def download_all(out_dir: Path, tasks: list[Task], *, concurrency: int = 4
             results.append(Result(t.media_id, t.kind, t.dest, "skipped", prev.get("method"),
                                   prev.get("bytes"), prev.get("sha256")))
             return
-        async with sem:
+        # separate pools: videos waiting for a video slot must not hold image slots
+        async with (vsem if t.kind == "video" else sem):
             try:
                 if t.kind == "video":
-                    async with vsem:
-                        res = await _do_video(client, out_dir, t, tmp_dir)
+                    res = await _do_video(client, out_dir, t, tmp_dir)
                 else:
                     if not t.url:
                         res = Result(t.media_id, t.kind, t.dest, "failed", error="no URL")

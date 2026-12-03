@@ -56,19 +56,29 @@ def crawl_one(sess, url: str, out_root: Path, a) -> dict:
             raise                                   # account-level: stop everything
         except Exception as e:  # noqa: BLE001      # tab-level: recorded in state, move on
             log.error("%s/%s failed: %s (state saved; re-run resumes it)", ref.folder_name, tab, e)
+    summary = finalize(out, state, no_media=a.no_media, max_videos=a.max_videos,
+                       input_url=url, source_video_id=ref.source_video_id,
+                       duration_s=round(time.monotonic() - t0))
+    log.info("DONE %s: %s", ref.folder_name,
+             {k: f"{v['status']}:{v['items']}" for k, v in summary["tabs"].items()})
+    return summary
+
+
+def finalize(out: Path, state: CrawlState, *, no_media: bool = False, max_videos: int | None = None,
+             input_url: str | None = None, source_video_id: str | None = None,
+             duration_s: int | None = None, note: str | None = None) -> dict:
+    """Join tabs, download media (right away: CDN URLs expire) and write summary.json."""
     joins = join_tabs(out)
-    media = None if a.no_media else download_profile(out, max_videos=a.max_videos)  # right away: CDN URLs expire
+    media = None if no_media else download_profile(out, max_videos=max_videos)
     summary = {
         "profile": {k: state.profile.get(k) for k in ("profile_id", "vanity", "name", "profile_url")},
-        "input_url": url, "source_video_id": ref.source_video_id,
+        "input_url": input_url or state.profile.get("input_url"), "source_video_id": source_video_id,
         "tabs": {k: {"status": v.status, "items": v.items, "pages": v.pages, "replays": v.replays,
                      "stalls": v.stalls, "recoveries": v.recoveries, "runs": v.runs, "reason": v.reason}
                  for k, v in state.tabs.items()},
-        "joins": joins, "media": media, "finished_at": utcnow(), "duration_s": round(time.monotonic() - t0),
+        "joins": joins, "media": media, "note": note, "finished_at": utcnow(), "duration_s": duration_s,
     }
     write_json_atomic(out / "summary.json", summary)
-    log.info("DONE %s: %s", ref.folder_name,
-             {k: f"{v['status']}:{v['items']}" for k, v in summary["tabs"].items()})
     return summary
 
 
@@ -89,6 +99,12 @@ def main(argv: list[str] | None = None) -> int:
                    help="wall-clock time box per tab, e.g. posts=260 reels=100 (resumable)")
     c.add_argument("--max-videos", type=int, default=None,
                    help="download only the newest N videos per profile (metadata/thumbnails for all)")
+    f = sub.add_parser("finalize", help="close out a partially crawled folder without a browser: "
+                                        "record why unfinished tabs stopped, join, download media, summarise")
+    f.add_argument("folder")
+    f.add_argument("--reason", required=True, help="why unfinished tabs were stopped (goes into state/summary)")
+    f.add_argument("--max-videos", type=int, default=None)
+    f.add_argument("--no-media", action="store_true")
     m = sub.add_parser("media", help="(re)download media for already-crawled profile folders")
     m.add_argument("folders", nargs="+")
     m.add_argument("--concurrency", type=int, default=4)
@@ -102,6 +118,18 @@ def main(argv: list[str] | None = None) -> int:
             a.tab_minutes = {k: float(v) for k, v in (x.split("=", 1) for x in a.tab_minutes)}
         except ValueError:
             ap.error("--tab-minutes expects TAB=MINUTES pairs")
+    if a.cmd == "finalize":
+        out = Path(a.folder)
+        state = CrawlState.load(out)
+        for tab in TABS:
+            ts = state.tab(tab)
+            if ts.status not in ("complete", "empty"):
+                ts.status = "limit" if ts.items else "not_started"
+                ts.reason = a.reason
+        state.save()
+        s = finalize(out, state, no_media=a.no_media, max_videos=a.max_videos, note=a.reason)
+        log.info("FINALIZED %s: %s", out.name, {k: f"{v['status']}:{v['items']}" for k, v in s["tabs"].items()})
+        return 0
     if a.cmd == "media":
         for f in a.folders:
             download_profile(Path(f), concurrency=a.concurrency, max_videos=a.max_videos)
