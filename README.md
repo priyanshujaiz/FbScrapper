@@ -57,6 +57,8 @@ uv run python -m fbscrapper crawl --file targets.txt
 | `--fresh` | Discard previous output for these profiles and start over |
 | `--max N` | Stop each tab after N items (testing) |
 | `--no-media` | Metadata only |
+| `--tab-minutes posts=270 reels=120 …` | Wall-clock time box per tab (ends as `limit`, resumable) |
+| `--max-videos N` | Download only the newest N videos per profile (metadata, thumbnails, photos for all) |
 | `--skip-profile`, `--no-warmup` | Skip the profile/About step or the home-feed warm-up |
 
 **Re-running the same command resumes** where it stopped (finished tabs are skipped,
@@ -64,8 +66,9 @@ unfinished ones continue from their checkpoint). Other commands:
 
 ```bash
 uv run python -m fbscrapper media output/<folder>            # (re)download media only
+uv run python -m fbscrapper finalize output/<folder> --reason "..."   # close out a partial crawl
 uv run python scripts/validate_output.py output/*/ --hash    # validate output
-uv run pytest                                                # 136 unit tests, no network
+uv run pytest                                                # unit tests, no network
 ```
 
 Exit codes: `0` ok · `1` some profile/tab needs a re-run · `2` stopped by a block
@@ -94,24 +97,25 @@ output/<profile_id>_<vanity>/          (or <profile_id>/ when there is no vanity
     manifest.jsonl     every download: status, method, bytes, sha256
 ```
 
-Example post (trimmed):
+Example post (real output, trimmed; joined with the reels and videos tabs):
 
 ```json
 {
-  "post_id": "1699990824907944",
-  "url": "https://www.facebook.com/reel/1642146833860165/",
-  "created_time": 1795874454, "created_at": "2026-11-28T14:00:54+00:00",
-  "author_id": "100046911284829", "author_name": "Johnny Valentine",
-  "text": "They Humiliated a Poor Man on a Plane…",
-  "media": [{"type": "video", "id": "1642146833860165", "width": 3840, "height": 2160,
-             "duration_s": 177.167, "local_path": "media/videos/1642146833860165.mp4",
-             "thumbnail_path": "media/thumbnails/1642146833860165.jpg",
-             "streams": {"video_width": 1920, "video_height": 1080, "best_width": 2560, "best_height": 1440, "...": "..."}}],
-  "reactions": {"total": 16887, "by_type": {"like": 14002, "sad": 1353, "love": 920, "care": 477,
-                                            "angry": 54, "wow": 45, "haha": 36}},
-  "comment_count": 538, "share_count": 810,
-  "view_count": null,
-  "top_comments": [{"author_name": "Johnny Valentine", "text": "How can people be so mean??"}]
+  "post_id": "122116387749490732",
+  "url": "https://www.facebook.com/reel/2449895505537666/",
+  "created_time": 1793748501, "created_at": "2026-11-03T23:28:21+00:00",
+  "author_id": "61594721986494", "author_name": "Sophia’s World",
+  "text": "Her face said everything 😂 …",
+  "media": [{"type": "video", "id": "2449895505537666", "width": 720, "height": 1280,
+             "duration_s": 28.049,
+             "local_path": "media/videos/2449895505537666.mp4",
+             "thumbnail_path": "media/thumbnails/2449895505537666.jpg",
+             "streams": {"video_width": 1080, "video_height": 1920,
+                         "best_width": 1440, "best_height": 2560, "video_codec": "av01.0.08M.08.0.111"}}],
+  "reactions": {"total": 1030270, "by_type": {"like": 519681, "haha": 481262, "love": 25591,
+                "care": 2480, "wow": 983, "angry": 184, "sad": 89}},
+  "comment_count": 23069, "share_count": 83628, "view_count": 51820936,
+  "top_comments": [{"author_id": "…", "author_name": "…", "text": "…"}]
 }
 ```
 
@@ -218,7 +222,7 @@ The account's safety came first in every decision:
   media downloads use no session at all.
 
 Across development and the full crawl of the 8 profiles the account received
-zero warnings.
+zero warnings, checkpoints or blocks.
 
 ---
 
@@ -288,7 +292,7 @@ posts to tens of thousands per profile:
 
 ## Testing
 
-- **136 unit tests** (`uv run pytest`), no network: URL parsing (all 8 targets plus
+- **137 unit tests** (`uv run pytest`), no network: URL parsing (all 8 targets plus
   video, share and mobile variants), parsers against saved real Facebook responses
   (scrubbed of the crawling account's identity), stall ladder with a simulated clock,
   rate limiter over simulated hours, block detection, JSONL crash repair, downloader
@@ -306,7 +310,39 @@ posts to tens of thousands per profile:
 ## Results for the 8 target profiles
 
 <!-- RESULTS -->
-_Filled in after the full crawl._
+Crawled 2–3 December 2026 from one dedicated account on a home connection.
+All folders pass `scripts/validate_output.py --hash` (schemas, no duplicates,
+every linked file present, sha256 verified for all 3,651 media files).
+
+| Profile | Followers (exact) | Posts | Reels | Videos | Photos | Media files | Size | Posts span |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| Tiny Trouble (`TinyTrouble3`) | 88,458 | 16 | 15 | 15 | 3 | 33 | 69 MB | 2026-11-21 → 11-30 |
+| Sophia’s World (`digitalsophiaaa`) | 448,506 | 155 | 153 | 153 | 14 | 320 | 733 MB | 2026-10-04 → 12-02 |
+| จ๋อเว้ยเห้ย (`61596767847159`) | 38,107 | 36 | 33 | 32 | 4 | 70 | 525 MB | 2026-11-18 → 12-02 |
+| Alexander Blake (`Alexander.Blake5p`) | 53,338 | 78 | 56 | 56 | 23 | 135 | 289 MB | 2026-10-20 → 12-02 |
+| Grand Nova Spring (`61596822062123`) | 452,910 | 20 | 20 | 20 | 1 | 41 | 36 MB | 2026-11-24 → 12-02 |
+| Alexander Nazarov Film Archive (`alexnazarovfilm`) | 946,274 | 358 | 350 | 350 | 24 | 724 | 2.0 GB | 2023-06-15 → 2026-11-27 |
+| VĖLIA LABS (`61595419017309`) | 888,949 | 37 | 36 | 36 | 1 | 73 | 198 MB | 2026-10-12 → 12-02 |
+| Johnny Valentine (`100046911284829`) **partial** | 8,073,789 | 1,955 | – | – | – | 2,255 | 3.9 GB | 2026-09-08 → 12-03 |
+| **Total** | | **2,655** | **663** | **662** | **70** | **3,651** | **7.7 GB** | |
+
+- **7 of 8 profiles are complete:** every tab ended on Facebook's own
+  `has_next_page: false`, not on a timeout. Every reel was joined to its timeline
+  post (comments, shares, reactions) and all but one got an exact view count from
+  the videos tab (that one reel is not listed in the videos tab).
+- **Johnny Valentine is partial, by decision.** He posts about every 45 minutes
+  (~30 posts/day, verified: distinct posts, no duplicates), so his full history is
+  tens of thousands of posts. At the safe pace and within the daily scroll budget
+  that is days of crawling and 60+ GB of video, beyond the deadline. We crawled his
+  profile, About and **1,955 posts back to 2026-09-08** (all with text, timestamps,
+  reactions by type, comments, shares), downloaded all 1,014 photos and 941 video
+  thumbnails and the **newest 300 videos**; his reels/videos/photos tabs were not
+  started. The crawl is checkpointed: `fbscrapper crawl <his URL>` continues from
+  post 1,955. Nothing here is a crawler failure: every component that would finish
+  him is the same one that completed the other seven.
+- **Recovery in the real run:** 3 stalls, each fixed by a nudge; one 30 s
+  navigation timeout (which led to the retry/isolation fix) resumed from the
+  checkpoint with no data lost; zero block or checkpoint signals.
 
 ---
 
@@ -330,5 +366,11 @@ _Filled in after the full crawl._
 - **English UI assumed** for the few places that parse display text (count labels).
 - **Facebook changes.** Parsing is shape-based and tested against real responses,
   but a GraphQL schema change can still require parser updates.
+- **Very high-volume profiles are time-boxed.** See Johnny Valentine above;
+  `--tab-minutes` and `--max-videos` bound a crawl, and it can be resumed later.
+- **Cursor-replay mode is quieter than scrolling.** After a resume the page keeps
+  fetching feed pages while the visible page only gets occasional mouse movement.
+  A small real scroll every few replays would make that activity look more natural
+  (planned improvement).
 - **One account, one IP.** Built and tested with a single dedicated account on a
   home connection; the pacing is deliberately conservative.
