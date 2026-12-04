@@ -36,6 +36,10 @@ def test_ps_targets_parse_as_profiles(url, pid, vanity):
     ("https://www.facebook.com/people/Some-Name/100046911284829/", "100046911284829", None),
     ("https://www.facebook.com/100046911284829", "100046911284829", None),
     ("https://www.facebook.com/TinyTrouble3/posts/pfbid02abc", None, "TinyTrouble3"),
+    ("https://www.facebook.com/friends/suggestions/?profile_id=61565136500619", "61565136500619", None),
+    ("https://www.facebook.com/friends/requests/?profile_id=61565136500619", "61565136500619", None),
+    ("https://www.facebook.com/story.php?story_fbid=pfbid0abc&id=100046911284829", "100046911284829", None),
+    ("https://www.facebook.com/permalink.php?story_fbid=123&id=100046911284829", "100046911284829", None),
 ])
 def test_profile_variants(url, pid, vanity):
     p = parse_url(url)

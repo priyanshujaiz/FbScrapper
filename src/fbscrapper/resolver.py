@@ -138,6 +138,13 @@ def parse_url(raw: str) -> ParsedUrl:
         if parts[0].isdigit():
             return ParsedUrl(InputKind.PROFILE, url, profile_id=parts[0])
         return ParsedUrl(InputKind.PROFILE, url, vanity=parts[0])
+    # Fallback: feature pages that name a profile in the query string, e.g.
+    # /friends/suggestions/?profile_id=<id>, /story.php?story_fbid=..&id=<owner id>
+    pid = q.get("profile_id", [""])[0]
+    if not pid.isdigit() and parts[:1] in (["story.php"], ["permalink.php"]):
+        pid = q.get("id", [""])[0]
+    if pid.isdigit():
+        return ParsedUrl(InputKind.PROFILE, url, profile_id=pid)
     raise UnsupportedUrl(f"unrecognised Facebook URL: {raw}")
 
 
